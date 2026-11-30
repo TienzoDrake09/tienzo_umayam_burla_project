@@ -218,6 +218,8 @@
 		hit:   () => playTone(520, 0.16, "triangle", 0.1, 980),
 		miss:  () => playTone(160, 0.18, "square", 0.07, 90),
 		hurt:  () => playTone(120, 0.3, "sawtooth", 0.12, 45),
+		powerup: () => { playTone(660, 0.12, "triangle", 0.1, 990); setTimeout(() => playTone(880, 0.16, "triangle", 0.1, 1320), 120); },
+		gluttony: () => { playTone(220, 0.2, "sawtooth", 0.1, 660); setTimeout(() => playTone(440, 0.24, "square", 0.08, 110), 160); },
 		win:   () => { playTone(523, 0.14, "triangle", 0.1); setTimeout(() => playTone(659, 0.14, "triangle", 0.1), 130); setTimeout(() => playTone(784, 0.28, "triangle", 0.1), 260); }
 	};
 
@@ -225,9 +227,14 @@
 	   GAME ENGINE
 	   ===================================================================== */
 	const ARCADE_GOAL = 30;
+	const MAX_LIVES = 3;
 	const RING_RADII = [0.225, 0.375, 0.465]; // A (close), B (mid), C (far)
 	const RING_POINTS = [10, 15, 20];
 	const RING_LETTERS = ["a", "b", "c"];
+	const POWERUP_SPAWN_DELAY_MS = 4000;
+	const SHIELD_SPAWN_INTERVAL_MS = 18000;
+	const SHIELD_DURATION_MS = 5000;
+	const GLUTTONY_KILL_REQUIREMENT = 10;
 	const ENEMY_TYPES = [
 		{ color: "red", cls: "enemy--demon", hex: "#ff3b3b" },
 		{ color: "blue", cls: "enemy--normal", hex: "#3b8bff" },
@@ -241,12 +248,19 @@
 		lives: 3,
 		score: 0,
 		destroyed: 0,
+		gluttonyCharge: 0,
 		sector: 8,
 		ammo: "red",
 		enemies: [],
+		powerup: null,
+		shieldPickup: null,
+		shieldExpiresAt: null,
 		nextId: 1,
 		spawnTimer: null,
 		moveTimer: null,
+		powerupTimer: null,
+		shieldSpawnTimer: null,
+		shieldTimer: null,
 		elapsedMs: 0,
 		runStartedAt: null
 	};
@@ -260,6 +274,7 @@
 	let radarScreen, enemyLayer, playerShip;
 	let livesEl, facingEl, scoreEl, barStatusEl, pauseStatsEl;
 	let ammoSwitches, rangeBtns, joystickZone, joystickBase, joystickKnob;
+	let gluttonyButton, gluttonyChargeEl;
 
 	const sectorToAngle = (sector) => (sector - 1) * 45 + 22.5;
 	const gameElapsedMs = () =>
@@ -299,6 +314,15 @@
 		});
 	}
 
+	function positionAllPowerups() {
+		[state.powerup, state.shieldPickup].forEach(powerup => {
+			if (!powerup) return;
+			const pos = getRadarPos(powerup.sector, powerup.ring);
+			powerup.el.style.left = pos.left + "%";
+			powerup.el.style.top = pos.top + "%";
+		});
+	}
+
 	function updateHUD(statusMsg) {
 		if (livesEl) livesEl.textContent = state.lives;
 		if (facingEl) facingEl.textContent = "Sector " + state.sector;
@@ -325,6 +349,21 @@
 		});
 	}
 
+	function updateGluttonyButton() {
+		if (!gluttonyButton) return;
+		const ready = state.gluttonyCharge >= GLUTTONY_KILL_REQUIREMENT;
+		gluttonyButton.disabled = !ready;
+		gluttonyButton.classList.toggle("gluttony-ready", ready);
+		gluttonyButton.setAttribute(
+			"aria-label",
+			ready ? "Gluttony ultimate ready. Press F or activate button." :
+				`Gluttony ultimate charge: ${state.gluttonyCharge} of ${GLUTTONY_KILL_REQUIREMENT}.`
+		);
+		if (gluttonyChargeEl) {
+			gluttonyChargeEl.textContent = `${Math.min(state.gluttonyCharge, GLUTTONY_KILL_REQUIREMENT)}/${GLUTTONY_KILL_REQUIREMENT}`;
+		}
+	}
+
 	/* ---------- LASER VISUAL ---------- */
 	function fireLaserVisual(sector, ring, colorHex) {
 		const pos = getRadarPos(sector, ring);
@@ -348,9 +387,32 @@
 			setTimeout(() => btn.classList.remove("cooling"), 180);
 		}
 
+		const powerupTarget = state.powerup &&
+			state.powerup.sector === state.sector &&
+			state.powerup.ring === ring;
+		const shieldTarget = state.shieldPickup &&
+			state.shieldPickup.sector === state.sector &&
+			state.shieldPickup.ring === ring;
 		const typeObj = ENEMY_TYPES.find(t => t.color === state.ammo) || ENEMY_TYPES[0];
-		fireLaserVisual(state.sector, ring, typeObj.hex);
+		const laserColor = shieldTarget ? "#3b8bff" : powerupTarget ? "#39ff14" : typeObj.hex;
+		fireLaserVisual(state.sector, ring, laserColor);
 		sfx.shoot();
+
+		if (powerupTarget) {
+			removePowerup(true);
+			state.lives = Math.min(MAX_LIVES, state.lives + 1);
+			sfx.powerup();
+			updateHUD("HULL REGEN! +1 HULL");
+			schedulePowerup();
+			return;
+		}
+		if (shieldTarget) {
+			removeShieldPickup(true);
+			activateShield();
+			sfx.powerup();
+			updateHUD("SHIELD ACTIVE // 5 SEC");
+			return;
+		}
 
 		const idx = state.enemies.findIndex(
 			e => e.sector === state.sector && e.ring === ring && e.color === state.ammo
@@ -365,6 +427,11 @@
 			const pts = RING_POINTS[ring];
 			state.score += pts;
 			state.destroyed += 1;
+			state.gluttonyCharge = Math.min(
+				GLUTTONY_KILL_REQUIREMENT,
+				state.gluttonyCharge + 2
+			);
+			updateGluttonyButton();
 			sfx.hit();
 
 			const goalText = state.mode === "arcade"
@@ -378,16 +445,180 @@
 			}
 		} else {
 			state.score = Math.max(0, state.score - 5);
+			state.gluttonyCharge = 0;
+			updateGluttonyButton();
 			sfx.miss();
-			updateHUD("MISS! -5");
+			updateHUD("MISS! -5 // STREAK RESET");
+		}
+	}
+
+	function activateGluttony() {
+		if (!state.running || state.paused || state.gluttonyCharge < GLUTTONY_KILL_REQUIREMENT || state.enemies.length === 0) return;
+
+		const targets = state.enemies.splice(0);
+		targets.forEach(enemy => {
+			enemy.el.classList.add("enemy--destroyed");
+			setTimeout(() => enemy.el.remove(), 300);
+			state.score += RING_POINTS[enemy.ring];
+			state.destroyed += 1;
+		});
+		state.gluttonyCharge = 0;
+		updateGluttonyButton();
+		updateCoordinateLabels();
+		sfx.gluttony();
+		updateHUD(`GLUTTONY! ${targets.length} ENEMIES DESTROYED`);
+
+		if (state.mode === "arcade" && state.destroyed >= ARCADE_GOAL) {
+			endMatch(true);
 		}
 	}
 
 	/* ---------- ENEMY SPAWN AND MOVEMENT ---------- */
+	function removePowerup(animate = false) {
+		if (!state.powerup) return;
+		const el = state.powerup.el;
+		state.powerup = null;
+		if (animate) {
+			el.classList.add("powerup--collected");
+			setTimeout(() => el.remove(), 220);
+		} else {
+			el.remove();
+		}
+	}
+
+	function removeShieldPickup(animate = false) {
+		if (!state.shieldPickup) return;
+		const el = state.shieldPickup.el;
+		state.shieldPickup = null;
+		if (animate) {
+			el.classList.add("powerup--collected");
+			setTimeout(() => el.remove(), 220);
+		} else {
+			el.remove();
+		}
+	}
+
+	function getFreePowerupCells() {
+		const occupiedSectors = new Set(state.enemies.map(enemy => enemy.sector));
+		if (state.powerup) occupiedSectors.add(state.powerup.sector);
+		if (state.shieldPickup) occupiedSectors.add(state.shieldPickup.sector);
+
+		const cells = [];
+		for (let sector = 1; sector <= 8; sector += 1) {
+			if (occupiedSectors.has(sector)) continue;
+			for (let ring = 0; ring < RING_RADII.length; ring += 1) {
+				cells.push({ sector, ring });
+			}
+		}
+		return cells;
+	}
+
+	function spawnPowerup() {
+		if (!state.running || state.paused || state.lives >= MAX_LIVES || state.powerup) return;
+		clearTimeout(state.powerupTimer);
+		state.powerupTimer = null;
+
+		const freeCells = getFreePowerupCells();
+		if (freeCells.length === 0) {
+			schedulePowerup();
+			return;
+		}
+
+		const { sector, ring } = freeCells[Math.floor(Math.random() * freeCells.length)];
+		const el = document.createElement("div");
+		el.className = "powerup";
+		el.setAttribute("aria-label", "Green health power-up");
+		el.dataset.sector = String(sector);
+		el.dataset.ring = String(ring);
+		const pos = getRadarPos(sector, ring);
+		el.style.left = pos.left + "%";
+		el.style.top = pos.top + "%";
+		enemyLayer.appendChild(el);
+		state.powerup = { sector, ring, el };
+	}
+
+	function spawnShieldPickup() {
+		if (!state.running || state.paused || state.shieldPickup || state.shieldExpiresAt !== null) return;
+
+		const freeCells = getFreePowerupCells();
+		if (freeCells.length === 0) {
+			scheduleShieldPickup();
+			return;
+		}
+
+		const { sector, ring } = freeCells[Math.floor(Math.random() * freeCells.length)];
+		const el = document.createElement("div");
+		el.className = "powerup powerup--shield";
+		el.setAttribute("aria-label", "Blue shield power-up");
+		el.dataset.sector = String(sector);
+		el.dataset.ring = String(ring);
+		const pos = getRadarPos(sector, ring);
+		el.style.left = pos.left + "%";
+		el.style.top = pos.top + "%";
+		enemyLayer.appendChild(el);
+		state.shieldPickup = { sector, ring, el };
+	}
+
+	function schedulePowerup() {
+		if (!state.running || state.paused || state.lives >= MAX_LIVES || state.powerup || state.powerupTimer) return;
+		state.powerupTimer = setTimeout(() => {
+			state.powerupTimer = null;
+			if (!state.running || state.paused) return;
+			spawnPowerup();
+		}, POWERUP_SPAWN_DELAY_MS);
+	}
+
+	function scheduleShieldPickup() {
+		if (!state.running || state.paused || state.shieldPickup || state.shieldExpiresAt !== null || state.shieldSpawnTimer) return;
+		state.shieldSpawnTimer = setTimeout(() => {
+			state.shieldSpawnTimer = null;
+			if (!state.running || state.paused) return;
+			spawnShieldPickup();
+		}, SHIELD_SPAWN_INTERVAL_MS);
+	}
+
+	function scheduleShieldExpiry() {
+		if (state.shieldExpiresAt === null) return;
+		clearTimeout(state.shieldTimer);
+		const remaining = state.shieldExpiresAt - gameElapsedMs();
+		if (remaining <= 0) {
+			expireShield();
+			return;
+		}
+		state.shieldTimer = setTimeout(() => {
+			state.shieldTimer = null;
+			if (!state.running || state.paused) return;
+			expireShield();
+		}, remaining);
+	}
+
+	function activateShield() {
+		state.shieldExpiresAt = gameElapsedMs() + SHIELD_DURATION_MS;
+		if (playerShip) playerShip.classList.add("shield-active");
+		scheduleShieldExpiry();
+	}
+
+	function expireShield() {
+		state.shieldTimer = null;
+		state.shieldExpiresAt = null;
+		if (playerShip) playerShip.classList.remove("shield-active");
+		updateHUD("SHIELD OFFLINE");
+		scheduleShieldPickup();
+	}
+
+	function clearShield() {
+		clearTimeout(state.shieldTimer);
+		state.shieldTimer = null;
+		state.shieldExpiresAt = null;
+		if (playerShip) playerShip.classList.remove("shield-active");
+	}
+
 	function spawnEnemy() {
 		if (!state.running || state.paused) return;
 
 		const occupiedC = new Set(state.enemies.filter(e => e.ring === 2).map(e => e.sector));
+		if (state.powerup) occupiedC.add(state.powerup.sector);
+		if (state.shieldPickup) occupiedC.add(state.shieldPickup.sector);
 		const freeSectors = [1, 2, 3, 4, 5, 6, 7, 8].filter(s => !occupiedC.has(s));
 		if (freeSectors.length === 0) return;
 
@@ -418,6 +649,8 @@
 
 		const surviving = [];
 		let hullHit = false;
+		let shieldBlocked = false;
+		const shieldActive = state.shieldExpiresAt !== null && gameElapsedMs() < state.shieldExpiresAt;
 
 		state.enemies.forEach(e => {
 			if (e.ring > 0) {
@@ -429,10 +662,14 @@
 			} else {
 				e.el.style.left = "50%";
 				e.el.style.top = "50%";
-				e.el.classList.add("enemy--hit-ship");
+				e.el.classList.add(shieldActive ? "enemy--destroyed" : "enemy--hit-ship");
 				setTimeout(() => e.el.remove(), 300);
-				state.lives -= 1;
-				hullHit = true;
+				if (shieldActive) {
+					shieldBlocked = true;
+				} else {
+					state.lives -= 1;
+					hullHit = true;
+				}
 			}
 		});
 
@@ -446,17 +683,26 @@
 				setTimeout(() => { if (playerShip) playerShip.style.filter = ""; }, 260);
 			}
 			updateHUD("HULL BREACH! -1 HULL");
+			if (state.lives > 0) spawnPowerup();
 			if (state.lives <= 0) {
 				endMatch(false);
 			}
+		} else if (shieldBlocked) {
+			updateHUD("SHIELD BLOCKED HULL BREACH");
 		}
 	}
 
 	function clearTimers() {
 		clearTimeout(state.spawnTimer);
 		clearTimeout(state.moveTimer);
+		clearTimeout(state.powerupTimer);
+		clearTimeout(state.shieldSpawnTimer);
+		clearTimeout(state.shieldTimer);
 		state.spawnTimer = null;
 		state.moveTimer = null;
+		state.powerupTimer = null;
+		state.shieldSpawnTimer = null;
+		state.shieldTimer = null;
 	}
 
 	function startTimers() {
@@ -484,6 +730,9 @@
 
 		scheduleSpawn();
 		scheduleMove();
+		schedulePowerup();
+		scheduleShieldPickup();
+		scheduleShieldExpiry();
 	}
 
 	function startMatch(mode = state.mode) {
@@ -493,14 +742,19 @@
 		state.paused = false;
 		state.elapsedMs = 0;
 		state.runStartedAt = performance.now();
-		state.lives = 3;
+		state.lives = MAX_LIVES;
 		state.score = 0;
 		state.destroyed = 0;
+		state.gluttonyCharge = 0;
 		state.sector = 8;
 		state.enemies.forEach(e => e.el.remove());
 		state.enemies = [];
+		removePowerup();
+		removeShieldPickup();
+		clearShield();
 		if (enemyLayer) enemyLayer.textContent = "";
 
+		updateGluttonyButton();
 		setAmmo("red");
 		updateCoordinateLabels();
 		updateHUD(mode === "arcade" ? `ARCADE // 0/${ARCADE_GOAL}` : "ENDLESS // SURVIVE");
@@ -532,6 +786,9 @@
 		clearTimers();
 		state.enemies.forEach(e => e.el.remove());
 		state.enemies = [];
+		removePowerup();
+		removeShieldPickup();
+		clearShield();
 		updateCoordinateLabels();
 		setBackgroundMusic("main");
 	}
@@ -541,6 +798,9 @@
 		state.paused = false;
 		state.runStartedAt = null;
 		clearTimers();
+		removePowerup();
+		removeShieldPickup();
+		clearShield();
 		const hullBonus = won ? state.lives * 50 : 0;
 		const finalScore = state.score + hullBonus;
 		if (won) sfx.win();
@@ -573,6 +833,9 @@
 		joystickZone = document.getElementById("joystickZone");
 		joystickBase = document.getElementById("joystickBase");
 		joystickKnob = document.getElementById("joystickKnob");
+		gluttonyButton = document.getElementById("gluttonyButton");
+		gluttonyChargeEl = document.getElementById("gluttonyCharge");
+		updateGluttonyButton();
 
 		if (input) {
 			input.value = pilot === DEFAULT_NAME && !cleanName(store.get(KEY_NAME)) ? "" : pilot;
@@ -647,6 +910,7 @@
 		rangeBtns.forEach(btn => {
 			btn.addEventListener("click", () => fireAt(Number(btn.dataset.ring)));
 		});
+		if (gluttonyButton) gluttonyButton.addEventListener("click", activateGluttony);
 
 		const rotLeft = document.getElementById("rotLeft");
 		const rotRight = document.getElementById("rotRight");
@@ -743,6 +1007,9 @@
 				setAmmo("blue");
 			} else if (e.code === "Digit3") {
 				setAmmo("yellow");
+			} else if (e.code === "KeyF") {
+				e.preventDefault();
+				activateGluttony();
 			} else if (e.code === "KeyZ") {
 				fireAt(0);
 			} else if (e.code === "KeyX") {
@@ -757,7 +1024,10 @@
 		});
 
 		window.addEventListener("resize", () => {
-			if (state.running) positionAllEnemies();
+			if (state.running) {
+				positionAllEnemies();
+				positionAllPowerups();
+			}
 		});
 
 		updateHUD("STANDBY");
