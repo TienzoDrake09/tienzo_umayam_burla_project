@@ -699,7 +699,7 @@ body:has(:target:not(#start)) #start { display: none; }
 .howto-list { margin: 0; padding-left: 1.2rem; text-align: left; font-size: 0.85rem; line-height: 1.55; color: #cfe6d3; }
 .howto-list b { color: var(--radar-green); }
 .dot { display: inline-block; width: 0.75em; height: 0.75em; border-radius: 20%; transform: rotate(45deg); }
-.dot--red { background: #ff3b3b; } .dot--blue { background: #3b8bff; } .dot--yellow { background: #ffe03b; }
+.dot--red { background: #ff3b3b; } .dot--blue { background: #3b8bff; } .dot--yellow { background: #ffe03b; } .dot--green { background: #39ff14; }
 
 .modal {
 	position: fixed; inset: 0; z-index: 20; display: none;

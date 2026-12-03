@@ -238,7 +238,8 @@
 	const ENEMY_TYPES = [
 		{ color: "red", cls: "enemy--demon", hex: "#ff3b3b" },
 		{ color: "blue", cls: "enemy--normal", hex: "#3b8bff" },
-		{ color: "yellow", cls: "enemy--alien", hex: "#ffe03b" }
+		{ color: "yellow", cls: "enemy--alien", hex: "#ffe03b" },
+		{ color: "green", cls: "enemy--green", hex: "#39ff14" }
 	];
 
 	const state = {
@@ -1007,6 +1008,8 @@
 				setAmmo("blue");
 			} else if (e.code === "Digit3") {
 				setAmmo("yellow");
+			} else if (e.code === "Digit4") {
+				setAmmo("green");
 			} else if (e.code === "KeyF") {
 				e.preventDefault();
 				activateGluttony();

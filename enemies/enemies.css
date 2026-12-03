@@ -127,6 +127,46 @@
 }
 
 /* =========================================
+   GREEN: MANTIS ENEMY (ARMORED STALKER)
+   ========================================= */
+
+.enemy--green {
+	--enemy-color: #39ff14;
+	filter: drop-shadow(0 0 8px rgba(57, 255, 20, 0.85));
+	animation: greenPulse 1.8s ease-in-out infinite;
+}
+
+.enemy--green::before {
+	background: linear-gradient(180deg, #c8ffc0 0%, #39ff14 48%, #126b0a 100%);
+	clip-path: polygon(
+		50% 0%,
+		64% 22%,
+		100% 8%,
+		82% 40%,
+		92% 70%,
+		66% 64%,
+		50% 100%,
+		34% 64%,
+		8% 70%,
+		18% 40%,
+		0% 8%,
+		36% 22%
+	);
+}
+
+.enemy--green::after {
+	inset: 34% 40% 38% 40%;
+	background: #e5ffe0;
+	clip-path: polygon(50% 0%, 100% 45%, 50% 100%, 0% 45%);
+	box-shadow: 0 0 8px #39ff14;
+}
+
+@keyframes greenPulse {
+	0%, 100% { filter: drop-shadow(0 0 6px rgba(57, 255, 20, 0.75)); }
+	50%      { filter: drop-shadow(0 0 12px rgba(57, 255, 20, 1)); }
+}
+
+/* =========================================
    STANDALONE PREVIEW PAGE STYLES
    ========================================= */
 
@@ -195,10 +235,12 @@
 .enemy-label--red    { color: #ff3b3b; }
 .enemy-label--yellow { color: #ffe03b; }
 .enemy-label--blue   { color: #3b8bff; }
+.enemy-label--green  { color: #39ff14; }
 
 @media (prefers-reduced-motion: reduce) {
 	.enemy--demon,
-	.enemy--alien {
+	.enemy--alien,
+	.enemy--green {
 		animation: none;
 	}
 }
